@@ -402,10 +402,10 @@ index f334284..01ce350 100644
          },
 diff --git a/src/components/home-page/CustomFrontendUpdate.tsx b/src/components/home-page/CustomFrontendUpdate.tsx
 new file mode 100644
-index 0000000..b64fc94
+index 0000000..9e91e05
 --- /dev/null
 +++ b/src/components/home-page/CustomFrontendUpdate.tsx
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,59 @@
 +import { useEffect, useRef } from "react";
 +import { useAppStore } from "../../store.js";
 +import { sendMessage } from "../../websocket/WebSocketManager.js";
@@ -448,10 +448,11 @@ index 0000000..b64fc94
 +                Custom frontend: {state.installed}
 +                {state.latest && !upToDate && <span className="text-warning"> (available: {state.latest})</span>}
 +            </span>
++            {upToDate && <span className="text-success">Up to date</span>}
 +            {state.status === "error" && <span className="text-error">Update failed: {state.error}</span>}
 +            <button
 +                type="button"
-+                className="btn btn-sm btn-primary ms-auto"
++                className={`btn btn-sm ms-auto ${upToDate ? "btn-link" : "btn-primary"}`}
 +                disabled={updating}
 +                onClick={() =>
 +                    // @ts-expect-error custom topic handled by the custom-frontend extension
