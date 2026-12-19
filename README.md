@@ -15,11 +15,10 @@ Repo musi być publiczne (`update.sh` pobiera archiwum gałęzi `dist` bez logow
 
 ## Instalacja (jednorazowo)
 
-W dodatku Terminal & SSH:
+W dodatku Terminal & SSH (skrypt sam zrestartuje Z2M):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/stelsoft/z2m-custom-frontend/dist/update.sh | sh
-ha addons restart 45df7312_zigbee2mqtt
 ```
 
 W logu Z2M: `Custom frontend: serving '…/custom-frontend/windfront-custom'`.
@@ -44,7 +43,7 @@ script:
         value_template: "{{ result.returncode == 0 }}"
       - action: hassio.addon_restart
         data:
-          addon: 45df7312_zigbee2mqtt
+          addon: 45df7312_zigbee2mqtt_edge
 ```
 
 Po restarcie HA skrypt „Aktualizuj frontend Z2M” można podpiąć pod przycisk na pulpicie.
