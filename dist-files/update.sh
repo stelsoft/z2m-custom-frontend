@@ -16,5 +16,5 @@ cp "$dir/custom-frontend.mjs" "$data/external_extensions/"
 echo "Custom frontend: $(cat "$dir/BUILD")"
 
 if command -v ha >/dev/null 2>&1; then
-    ha apps restart "${Z2M_SLUG:-45df7312_zigbee2mqtt_edge}"
+    ha apps restart "${Z2M_SLUG:-45df7312_zigbee2mqtt}"
 fi

@@ -43,7 +43,7 @@ script:
         value_template: "{{ result.returncode == 0 }}"
       - action: hassio.addon_restart
         data:
-          addon: 45df7312_zigbee2mqtt_edge
+          addon: 45df7312_zigbee2mqtt
 ```
 
 Po restarcie HA skrypt „Aktualizuj frontend Z2M” można podpiąć pod przycisk na pulpicie.
