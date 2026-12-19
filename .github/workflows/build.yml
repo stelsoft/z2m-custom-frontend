@@ -1,0 +1,35 @@
+name: build
+
+on:
+    schedule:
+        - cron: "17 4 * * *"
+    workflow_dispatch:
+    push:
+        branches: [main]
+
+permissions:
+    contents: write
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 24
+            - run: ./build.sh
+            # BUILD names the windfront tag and a hash of the patch and dist-files, so dist is only replaced when one of them changed
+            - name: Publish to the dist branch
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  if git fetch -q origin dist && [ "$(git show origin/dist:BUILD)" = "$(cat out/BUILD)" ]; then
+                      echo "dist is current: $(cat out/BUILD)"
+                      exit 0
+                  fi
+                  cd out
+                  git init -q -b dist
+                  git add -A
+                  git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "$(cat BUILD)"
+                  git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" dist

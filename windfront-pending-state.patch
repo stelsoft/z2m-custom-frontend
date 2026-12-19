@@ -1,0 +1,426 @@
+diff --git a/src/components/device-page/tabs/Exposes.tsx b/src/components/device-page/tabs/Exposes.tsx
+index 8319acf..ec66d46 100644
+--- a/src/components/device-page/tabs/Exposes.tsx
++++ b/src/components/device-page/tabs/Exposes.tsx
+@@ -19,14 +19,43 @@ export default function Exposes({ sourceIdx, device }: ExposesProps) {
+ 
+     const onChange = useCallback(
+         async (value: Record<string, unknown>) => {
++            const before = useAppStore.getState().deviceStates[sourceIdx][device.friendly_name] ?? {};
++
+             await sendMessage<"{friendlyNameOrId}/set">(
+                 sourceIdx,
+                 // @ts-expect-error templated API endpoint
+                 `${device.ieee_address}/set`,
+                 value,
+             );
++
++            if (!Object.values(value).every((v) => v === null || typeof v !== "object")) {
++                return;
++            }
++
++            // device `/set` has no response: settle on the echo (sent value or any changed value, e.g. reformatted), the failure toast or a timeout
++            // shortcut: an echo that repeats the old value goes unseen and waits for the timeout, use `request/set` once z2m releases it
++            await new Promise<void>((resolve) => {
++                const done = () => {
++                    clearTimeout(timeout);
++                    unsubscribe();
++                    resolve();
++                };
++                const timeout = setTimeout(done, 20000);
++                const unsubscribe = useAppStore.subscribe((state, prev) => {
++                    const deviceState = state.deviceStates[sourceIdx][device.friendly_name];
++
++                    if (
++                        (deviceState && Object.entries(value).every(([k, v]) => deviceState[k] === v || deviceState[k] !== before[k])) ||
++                        state.toasts.some(
++                            (t) => !prev.toasts.includes(t) && t.status === "error" && t.topic.startsWith(`${device.friendly_name}/set(`),
++                        )
++                    ) {
++                        done();
++                    }
++                });
++            });
+         },
+-        [sourceIdx, device.ieee_address],
++        [sourceIdx, device.ieee_address, device.friendly_name],
+     );
+ 
+     const onRead = useCallback(
+diff --git a/src/components/editors/EnumEditor.tsx b/src/components/editors/EnumEditor.tsx
+index 06bbfcc..341504c 100644
+--- a/src/components/editors/EnumEditor.tsx
++++ b/src/components/editors/EnumEditor.tsx
+@@ -1,4 +1,4 @@
+-import { type ChangeEvent, memo, useCallback } from "react";
++import { type ChangeEvent, memo, useCallback, useState } from "react";
+ import { useTranslation } from "react-i18next";
+ import Button from "../Button.js";
+ import DisplayValue from "../value-decorators/DisplayValue.js";
+@@ -25,46 +25,69 @@ function isPrimitive(step?: ValueWithLabelOrPrimitive | null): step is number |
+ const EnumEditor = memo((props: EnumProps) => {
+     const { onChange, values, value, minimal } = props;
+     const { t } = useTranslation("common");
+-    const primitiveValue = isPrimitive(value);
++    const [pending, setPending] = useState<number | string>();
++    const selected = pending ?? (isPrimitive(value) ? value : value?.value);
++
++    const send = useCallback(
++        async (item: number | string, payload: unknown) => {
++            setPending(item);
++
++            try {
++                await onChange(payload);
++            } finally {
++                setPending(undefined);
++            }
++        },
++        [onChange],
++    );
+ 
+     const onSelectChange = useCallback(
+         async (e: ChangeEvent<HTMLSelectElement>) => {
+             const selectedValue = values.find((v) => (isPrimitive(v) ? v === e.target.value : v.value === Number.parseInt(e.target.value, 10)));
+ 
+-            await onChange(selectedValue);
++            if (selectedValue !== undefined) {
++                await send(isPrimitive(selectedValue) ? selectedValue : selectedValue.value, selectedValue);
++            }
+         },
+-        [values, onChange],
++        [values, send],
+     );
+ 
++    const onButtonClick = useCallback((item: ValueWithLabelOrPrimitive) => send(item as number | string, item), [send]);
++
+     return minimal ? (
+-        <select className="select" onChange={onSelectChange} value={(primitiveValue ? value : value?.value) ?? ""}>
+-            <option value="" disabled>
+-                {t(($) => $.select_value)}
+-            </option>
+-            {values.map((v) => {
+-                const primitive = isPrimitive(v);
++        <div className="flex flex-row items-center gap-1">
++            <select className="select" onChange={onSelectChange} value={selected ?? ""} disabled={pending !== undefined}>
++                <option value="" disabled>
++                    {t(($) => $.select_value)}
++                </option>
++                {values.map((v) => {
++                    const primitive = isPrimitive(v);
+ 
+-                return (
+-                    <option key={primitive ? v : v.name} value={primitive ? v : v.value}>
+-                        {primitive ? v : v.name}
+-                    </option>
+-                );
+-            })}
+-        </select>
++                    return (
++                        <option key={primitive ? v : v.name} value={primitive ? v : v.value}>
++                            {primitive ? v : v.name}
++                        </option>
++                    );
++                })}
++            </select>
++            {pending !== undefined && <span className="loading loading-spinner loading-sm" />}
++        </div>
+     ) : (
+         <div className="flex flex-row flex-wrap gap-1">
+             {values.map((v) => {
+                 const primitive = isPrimitive(v);
+-                const current = primitive ? v === value : v.value === (primitiveValue ? value : value?.value);
++                const item = primitive ? v : v.value;
+ 
+                 return (
+                     <Button<ValueWithLabelOrPrimitive>
+                         key={primitive ? v : v.name}
+-                        className={`btn btn-outline btn-primary btn-sm${current ? " btn-active" : ""}`}
+-                        onClick={onChange}
+-                        item={primitive ? v : v.value}
++                        className={`btn btn-outline btn-primary btn-sm${item === selected ? " btn-active" : ""}`}
++                        onClick={onButtonClick}
++                        item={item}
+                         title={primitive ? `${v}` : v.description}
++                        disabled={pending !== undefined}
+                     >
++                        {pending === item && <span className="loading loading-spinner loading-xs" />}
+                         {primitive ? <DisplayValue value={v} name="" /> : v.name}
+                     </Button>
+                 );
+diff --git a/src/components/editors/RangeEditor.tsx b/src/components/editors/RangeEditor.tsx
+index bd7bce8..f20c016 100644
+--- a/src/components/editors/RangeEditor.tsx
++++ b/src/components/editors/RangeEditor.tsx
+@@ -23,11 +23,15 @@ type RangeProps = Omit<InputHTMLAttributes<HTMLInputElement>, "onChange" | "valu
+ const RangeEditor = memo((props: RangeProps) => {
+     const { onChange, value, min, max, unit, steps, minimal, ...rest } = props;
+     const [currentValue, setCurrentValue] = useState<number | "">(value);
++    const [pending, setPending] = useState(false);
++    // bumped when a set settles, so a failed set falls back to the store value
++    const [settled, setSettled] = useState(0);
+     const showRange = min != null && max != null;
+ 
++    // biome-ignore lint/correctness/useExhaustiveDependencies: re-sync on settle too
+     useEffect(() => {
+         setCurrentValue(value);
+-    }, [value]);
++    }, [value, settled]);
+ 
+     const onInputChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
+         setCurrentValue(e.target.value ? e.target.valueAsNumber : "");
+@@ -36,11 +40,18 @@ const RangeEditor = memo((props: RangeProps) => {
+     const onSubmit = useCallback(
+         async (e: TouchEvent<HTMLInputElement> | MouseEvent<HTMLInputElement> | KeyboardEvent<HTMLInputElement> | FocusEvent<HTMLInputElement>) => {
+             // @ts-expect-error this is actually valid...
+-            if (!e.target.validationMessage) {
+-                await onChange(currentValue === "" ? null : currentValue);
++            if (!e.target.validationMessage && !pending && currentValue !== value) {
++                setPending(true);
++
++                try {
++                    await onChange(currentValue === "" ? null : currentValue);
++                } finally {
++                    setPending(false);
++                    setSettled((n) => n + 1);
++                }
+             }
+         },
+-        [currentValue, onChange],
++        [currentValue, value, pending, onChange],
+     );
+ 
+     return (
+@@ -59,6 +70,7 @@ const RangeEditor = memo((props: RangeProps) => {
+                         onMouseUp={onSubmit}
+                         onKeyUp={onSubmit}
+                         {...rest}
++                        disabled={rest.disabled || pending}
+                     />
+                     <div className="flex justify-between px-1 mt-1 text-xs">
+                         <span>{min}</span>
+@@ -78,10 +90,12 @@ const RangeEditor = memo((props: RangeProps) => {
+                         min={min}
+                         max={max}
+                         {...rest}
++                        disabled={rest.disabled || pending}
+                     />
+                     {unit}
+                 </label>
+             )}
++            {pending && <span className="loading loading-spinner loading-sm" />}
+         </div>
+     );
+ });
+diff --git a/src/components/editors/TextEditor.tsx b/src/components/editors/TextEditor.tsx
+index b033bbc..80c6844 100644
+--- a/src/components/editors/TextEditor.tsx
++++ b/src/components/editors/TextEditor.tsx
+@@ -8,20 +8,41 @@ type TextProps = Omit<InputHTMLAttributes<HTMLInputElement>, "onChange"> & {
+ const TextEditor = memo((props: TextProps) => {
+     const { onChange, value, ...rest } = props;
+     const [currentValue, setCurrentValue] = useState<string>(value);
++    const [pending, setPending] = useState(false);
++    // bumped when a set settles, so a failed set falls back to the store value
++    const [settled, setSettled] = useState(0);
+ 
++    // biome-ignore lint/correctness/useExhaustiveDependencies: re-sync on settle too
+     useEffect(() => {
+         setCurrentValue(value);
+-    }, [value]);
++    }, [value, settled]);
+ 
+     return (
+-        <input
+-            type="text"
+-            className="input validator"
+-            value={currentValue}
+-            onChange={(e) => setCurrentValue(e.target.value)}
+-            onBlur={(e) => !e.target.validationMessage && onChange(currentValue)}
+-            {...rest}
+-        />
++        <>
++            <input
++                type="text"
++                className="input validator"
++                value={currentValue}
++                onChange={(e) => setCurrentValue(e.target.value)}
++                onBlur={async (e) => {
++                    if (e.target.validationMessage || pending || currentValue === value) {
++                        return;
++                    }
++
++                    setPending(true);
++
++                    try {
++                        await onChange(currentValue);
++                    } finally {
++                        setPending(false);
++                        setSettled((n) => n + 1);
++                    }
++                }}
++                {...rest}
++                disabled={rest.disabled || pending}
++            />
++            {pending && <span className="loading loading-spinner loading-sm ms-2" />}
++        </>
+     );
+ });
+ 
+diff --git a/src/components/features/Binary.tsx b/src/components/features/Binary.tsx
+index 6163f6c..5c71211 100644
+--- a/src/components/features/Binary.tsx
++++ b/src/components/features/Binary.tsx
+@@ -1,6 +1,6 @@
+ import { faQuestion } from "@fortawesome/free-solid-svg-icons";
+ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+-import { type ChangeEvent, memo, useCallback } from "react";
++import { type ChangeEvent, memo, useCallback, useState } from "react";
+ import { useTranslation } from "react-i18next";
+ import { type BinaryFeature, FeatureAccessMode } from "../../types.js";
+ import Button from "../Button.js";
+@@ -19,39 +19,55 @@ const Binary = memo((props: BinaryProps) => {
+         minimal,
+     } = props;
+     const { t } = useTranslation("zigbee");
+-    const onButtonClick = useCallback((value: string | boolean) => onChange(property ? { [property]: value } : value), [property, onChange]);
+-    const onCheckboxChange = useCallback(
+-        async (e: ChangeEvent<HTMLInputElement>) => {
+-            const checkedValue = e.target.checked ? valueOn : valueOff;
++    const [pending, setPending] = useState<string | boolean>();
++    const onButtonClick = useCallback(
++        async (value: string | boolean) => {
++            setPending(value);
+ 
+-            await onChange(property ? { [property]: checkedValue } : checkedValue);
++            try {
++                await onChange(property ? { [property]: value } : value);
++            } finally {
++                setPending(undefined);
++            }
+         },
+-        [valueOn, valueOff, property, onChange],
++        [property, onChange],
++    );
++    const onCheckboxChange = useCallback(
++        (e: ChangeEvent<HTMLInputElement>) => onButtonClick(e.target.checked ? valueOn : valueOff),
++        [valueOn, valueOff, onButtonClick],
+     );
+ 
+     if (access & FeatureAccessMode.SET) {
+         const valueExists = deviceValue != null;
+         const showOnOffButtons = !minimal || (minimal && !valueExists);
++        const busy = pending !== undefined;
+ 
+         return (
+             <div>
+                 {showOnOffButtons && (
+-                    <Button<string | boolean> className="btn btn-link" item={valueOff} onClick={onButtonClick}>
++                    <Button<string | boolean> className="btn btn-link" item={valueOff} onClick={onButtonClick} disabled={busy}>
+                         <DisplayValue value={valueOff} name={name} />
+                     </Button>
+                 )}
+                 {valueExists ? (
+-                    <input className="toggle" type="checkbox" checked={deviceValue === valueOn} onChange={onCheckboxChange} />
++                    <input
++                        className="toggle"
++                        type="checkbox"
++                        checked={(busy ? pending : deviceValue) === valueOn}
++                        onChange={onCheckboxChange}
++                        disabled={busy}
++                    />
+                 ) : (
+                     <span className="tooltip" data-tip={t(($) => $.unknown)}>
+                         <FontAwesomeIcon icon={faQuestion} />
+                     </span>
+                 )}
+                 {showOnOffButtons && (
+-                    <Button<string | boolean> className="btn btn-link" item={valueOn} onClick={onButtonClick}>
++                    <Button<string | boolean> className="btn btn-link" item={valueOn} onClick={onButtonClick} disabled={busy}>
+                         <DisplayValue value={valueOn} name={name} />
+                     </Button>
+                 )}
++                {busy && <span className="loading loading-spinner loading-sm" />}
+             </div>
+         );
+     }
+diff --git a/src/components/features/FeatureSubFeatures.tsx b/src/components/features/FeatureSubFeatures.tsx
+index f334284..e3d5d98 100644
+--- a/src/components/features/FeatureSubFeatures.tsx
++++ b/src/components/features/FeatureSubFeatures.tsx
+@@ -70,6 +70,9 @@ export default function FeatureSubFeatures({
+                 } else {
+                     await onChange(value);
+                 }
++
++                // settled: drop the optimistic value so a failed set falls back to the store state
++                setState({});
+             }
+         },
+         [deviceState, state, type, property, isRoot, onChange],
+diff --git a/test/EnumEditor.test.tsx b/test/EnumEditor.test.tsx
+new file mode 100644
+index 0000000..7c8a833
+--- /dev/null
++++ b/test/EnumEditor.test.tsx
+@@ -0,0 +1,29 @@
++import { act, fireEvent, render, screen } from "@testing-library/react";
++import { describe, expect, it, vi } from "vitest";
++import EnumEditor from "../src/components/editors/EnumEditor.js";
++
++vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: () => "" }) }));
++
++describe("EnumEditor", () => {
++    it("locks buttons with a spinner while pending, then shows the store value again", async () => {
++        let settle!: () => void;
++        const onChange = vi.fn(() => new Promise<void>((resolve) => (settle = resolve)));
++        const { container } = render(<EnumEditor values={["auto", "heat", "off"]} value="auto" onChange={onChange} />);
++        const buttons = screen.getAllByRole("button");
++
++        fireEvent.click(buttons[1]);
++
++        expect(onChange).toHaveBeenCalledWith("heat");
++        expect(buttons.every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
++        expect(buttons[1].querySelector(".loading-spinner")).not.toBeNull();
++        expect(buttons[1].className).toContain("btn-active");
++
++        // failed set: store value never changed
++        await act(async () => settle());
++
++        expect(buttons.some((b) => (b as HTMLButtonElement).disabled)).toBe(false);
++        expect(container.querySelector(".loading-spinner")).toBeNull();
++        expect(buttons[0].className).toContain("btn-active");
++        expect(buttons[1].className).not.toContain("btn-active");
++    });
++});
+diff --git a/test/RangeEditor.test.tsx b/test/RangeEditor.test.tsx
+new file mode 100644
+index 0000000..7bee2c8
+--- /dev/null
++++ b/test/RangeEditor.test.tsx
+@@ -0,0 +1,26 @@
++import { act, fireEvent, render, screen } from "@testing-library/react";
++import { describe, expect, it, vi } from "vitest";
++import RangeEditor from "../src/components/editors/RangeEditor.js";
++
++describe("RangeEditor", () => {
++    it("locks while pending and falls back to the store value when the set fails", async () => {
++        let settle!: () => void;
++        const onChange = vi.fn(() => new Promise<void>((resolve) => (settle = resolve)));
++        const { container } = render(<RangeEditor value={19} min={5} max={35} unit="°C" onChange={onChange} />);
++        const input = screen.getByRole("spinbutton") as HTMLInputElement;
++
++        fireEvent.change(input, { target: { value: "22" } });
++        fireEvent.blur(input);
++
++        expect(onChange).toHaveBeenCalledWith(22);
++        expect(input.disabled).toBe(true);
++        expect(container.querySelector(".loading-spinner")).not.toBeNull();
++
++        // failed set: store value stays 19
++        await act(async () => settle());
++
++        expect(input.disabled).toBe(false);
++        expect(input.value).toBe("19");
++        expect(container.querySelector(".loading-spinner")).toBeNull();
++    });
++});
