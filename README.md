@@ -1,32 +1,39 @@
-# Zigbee2MQTT frontend z blokadą kontrolek w trakcie zapisu
+# Zigbee2MQTT frontend: controls lock while a change is pending
 
-Łatka na [zigbee2mqtt-windfront](https://github.com/Nerivec/zigbee2mqtt-windfront). Po zmianie wartości (auto/heat/off, setpoint, tekst, przełącznik)
-kontrolka jest zablokowana ze spinnerem, dopóki urządzenie nie potwierdzi zmiany. Przy błędzie lub po 20 s wraca wartość z urządzenia.
+A patch for [zigbee2mqtt-windfront](https://github.com/Nerivec/zigbee2mqtt-windfront). After you change a value (auto/heat/off, setpoint,
+text, switch), the control locks with a spinner until the device confirms. If the request fails, or nothing confirms it within 20 s,
+the device's value comes back and the control gets a red outline until the next attempt.
 
-## Jak to działa
+## How it works
 
-- `main`: łatka (`windfront-pending-state.patch`), `build.sh` i pliki, które trafiają do paczki (`dist-files/`).
-- GitHub Actions (`.github/workflows/build.yml`) codziennie, po każdym pushu na `main` i ręcznie: pobiera najnowsze wydanie windfront,
-  nakłada łatkę, uruchamia testy, buduje i publikuje wynik na gałęzi `dist` (tylko gdy zmieniła się wersja windfront albo nasze pliki).
-- `dist`: gotowy frontend (`windfront-custom/`), rozszerzenie Z2M (`custom-frontend.mjs`) i `update.sh`.
-- `custom-frontend.mjs` to rozszerzenie Z2M, które podmienia wbudowany frontend na `custom-frontend/windfront-custom`.
+- `main`: the patch (`windfront-pending-state.patch`), `build.sh` and the files shipped with the build (`dist-files/`).
+- GitHub Actions (`.github/workflows/build.yml`), hourly, on every push to `main` and on demand: takes the windfront version that the latest
+  **stable** Zigbee2MQTT ships, applies the patch, runs the tests, builds, and publishes to the `dist` branch.
+  Nothing is built when neither that version nor our files changed.
+- `dist`: the built frontend (`windfront-custom/`), the Z2M extension (`custom-frontend.mjs`) and `update.sh`.
+- `custom-frontend.mjs` is a Z2M external extension. It serves `custom-frontend/windfront-custom` instead of the bundled frontend and
+  handles the **Update** button on the Z2M Home page: it downloads `dist`, swaps the files and reloads the page
+  (Z2M restarts only if the extension itself changed).
 
-Repo musi być publiczne (`update.sh` pobiera archiwum gałęzi `dist` bez logowania).
+The repo must stay public: updates download the `dist` archive without logging in.
 
-## Instalacja (jednorazowo)
+## Install (once)
 
-W dodatku Terminal & SSH (skrypt sam zrestartuje Z2M):
+In the Terminal & SSH add-on (the script restarts Z2M itself):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/stelsoft/z2m-custom-frontend/dist/update.sh | sh
 ```
 
-W logu Z2M: `Custom frontend: serving '…/custom-frontend/windfront-custom'`.
-Wymaga `advanced.enable_external_js: true` (domyślnie włączone) i folderu danych Z2M w `/config/zigbee2mqtt` (inaczej podaj go jako argument `update.sh`).
+The Z2M log then shows `Custom frontend: serving '…/custom-frontend/windfront-custom'`.
+Needs `advanced.enable_external_js: true` (the default) and the Z2M data folder at `/config/zigbee2mqtt`
+(otherwise pass it as the first argument of `update.sh`).
 
-## Aktualizacja z UI Home Assistant
+## Update
 
-Do `configuration.yaml`:
+From the Z2M Home page: the "Custom frontend" bar shows the installed build and, when there is one, a newer build. Click **Update**.
+
+Alternatively, from Home Assistant, add to `configuration.yaml`:
 
 ```yaml
 shell_command:
@@ -34,7 +41,7 @@ shell_command:
 
 script:
   z2m_custom_frontend_update:
-    alias: Aktualizuj frontend Z2M
+    alias: Update Z2M frontend
     icon: mdi:update
     sequence:
       - action: shell_command.z2m_custom_frontend_update
@@ -46,14 +53,11 @@ script:
           addon: 45df7312_zigbee2mqtt
 ```
 
-Po restarcie HA skrypt „Aktualizuj frontend Z2M” można podpiąć pod przycisk na pulpicie.
-Wynik (`stdout`, `stderr`) widać w śladzie (trace) skryptu.
+## Build locally
 
-## Budowanie lokalnie
+Needs git, Node.js >= 22.22.2, npm. `./build.sh [tag]` builds `out/` (the same as what goes to `dist`).
+If the patch no longer applies to a new windfront version, the build fails: fix the conflicts and refresh the patch file.
 
-Wymaga: git, Node.js >= 22.22.2, npm. `./build.sh [tag]` buduje `out/` (to samo, co trafia na `dist`).
-Jeśli łatka nie nakłada się na nową wersję, build kończy się błędem: trzeba poprawić konflikty i odświeżyć plik łatki.
+## Back to the stock frontend
 
-## Powrót do oryginału
-
-Usuń `/config/zigbee2mqtt/external_extensions/custom-frontend.mjs` i zrestartuj dodatek Z2M.
+Delete `/config/zigbee2mqtt/external_extensions/custom-frontend.mjs` and restart the Z2M add-on.

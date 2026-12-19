@@ -1,8 +1,8 @@
 diff --git a/src/components/device-page/tabs/Exposes.tsx b/src/components/device-page/tabs/Exposes.tsx
-index 8319acf..ec66d46 100644
+index 8319acf..432be40 100644
 --- a/src/components/device-page/tabs/Exposes.tsx
 +++ b/src/components/device-page/tabs/Exposes.tsx
-@@ -19,14 +19,43 @@ export default function Exposes({ sourceIdx, device }: ExposesProps) {
+@@ -19,14 +19,50 @@ export default function Exposes({ sourceIdx, device }: ExposesProps) {
  
      const onChange = useCallback(
          async (value: Record<string, unknown>) => {
@@ -19,25 +19,32 @@ index 8319acf..ec66d46 100644
 +                return;
 +            }
 +
-+            // device `/set` has no response: settle on the echo (sent value or any changed value, e.g. reformatted), the failure toast or a timeout
-+            // shortcut: an echo that repeats the old value goes unseen and waits for the timeout, use `request/set` once z2m releases it
-+            await new Promise<void>((resolve) => {
-+                const done = () => {
++            // device `/set` has no response: resolve on the echo (sent value or any changed value, e.g. reformatted),
++            // reject on the failure toast or when nothing comes back in time
++            // shortcut: an echo that repeats the old value goes unseen and counts as failed, use `request/set` once z2m releases it
++            await new Promise<void>((resolve, reject) => {
++                const settle = (error?: Error) => {
 +                    clearTimeout(timeout);
 +                    unsubscribe();
-+                    resolve();
++
++                    if (error) {
++                        reject(error);
++                    } else {
++                        resolve();
++                    }
 +                };
-+                const timeout = setTimeout(done, 20000);
++                const timeout = setTimeout(() => settle(new Error("No confirmation from the device")), 20000);
 +                const unsubscribe = useAppStore.subscribe((state, prev) => {
 +                    const deviceState = state.deviceStates[sourceIdx][device.friendly_name];
 +
 +                    if (
-+                        (deviceState && Object.entries(value).every(([k, v]) => deviceState[k] === v || deviceState[k] !== before[k])) ||
 +                        state.toasts.some(
 +                            (t) => !prev.toasts.includes(t) && t.status === "error" && t.topic.startsWith(`${device.friendly_name}/set(`),
 +                        )
 +                    ) {
-+                        done();
++                        settle(new Error("Set failed"));
++                    } else if (deviceState && Object.entries(value).every(([k, v]) => deviceState[k] === v || deviceState[k] !== before[k])) {
++                        settle();
 +                    }
 +                });
 +            });
@@ -48,7 +55,7 @@ index 8319acf..ec66d46 100644
  
      const onRead = useCallback(
 diff --git a/src/components/editors/EnumEditor.tsx b/src/components/editors/EnumEditor.tsx
-index 06bbfcc..341504c 100644
+index 06bbfcc..25263dc 100644
 --- a/src/components/editors/EnumEditor.tsx
 +++ b/src/components/editors/EnumEditor.tsx
 @@ -1,4 +1,4 @@
@@ -57,20 +64,24 @@ index 06bbfcc..341504c 100644
  import { useTranslation } from "react-i18next";
  import Button from "../Button.js";
  import DisplayValue from "../value-decorators/DisplayValue.js";
-@@ -25,46 +25,69 @@ function isPrimitive(step?: ValueWithLabelOrPrimitive | null): step is number |
+@@ -25,46 +25,73 @@ function isPrimitive(step?: ValueWithLabelOrPrimitive | null): step is number |
  const EnumEditor = memo((props: EnumProps) => {
      const { onChange, values, value, minimal } = props;
      const { t } = useTranslation("common");
 -    const primitiveValue = isPrimitive(value);
 +    const [pending, setPending] = useState<number | string>();
++    const [failed, setFailed] = useState(false);
 +    const selected = pending ?? (isPrimitive(value) ? value : value?.value);
 +
 +    const send = useCallback(
 +        async (item: number | string, payload: unknown) => {
 +            setPending(item);
++            setFailed(false);
 +
 +            try {
 +                await onChange(payload);
++            } catch {
++                setFailed(true);
 +            } finally {
 +                setPending(undefined);
 +            }
@@ -100,7 +111,7 @@ index 06bbfcc..341504c 100644
 -            </option>
 -            {values.map((v) => {
 -                const primitive = isPrimitive(v);
-+        <div className="flex flex-row items-center gap-1">
++        <div className={`flex flex-row items-center gap-1${failed ? " outline-2 outline-offset-2 outline-error rounded-field" : ""}`}>
 +            <select className="select" onChange={onSelectChange} value={selected ?? ""} disabled={pending !== undefined}>
 +                <option value="" disabled>
 +                    {t(($) => $.select_value)}
@@ -125,7 +136,8 @@ index 06bbfcc..341504c 100644
 +            {pending !== undefined && <span className="loading loading-spinner loading-sm" />}
 +        </div>
      ) : (
-         <div className="flex flex-row flex-wrap gap-1">
+-        <div className="flex flex-row flex-wrap gap-1">
++        <div className={`flex flex-row flex-wrap gap-1${failed ? " outline-2 outline-offset-2 outline-error rounded-field" : ""}`}>
              {values.map((v) => {
                  const primitive = isPrimitive(v);
 -                const current = primitive ? v === value : v.value === (primitiveValue ? value : value?.value);
@@ -148,14 +160,15 @@ index 06bbfcc..341504c 100644
                      </Button>
                  );
 diff --git a/src/components/editors/RangeEditor.tsx b/src/components/editors/RangeEditor.tsx
-index bd7bce8..f20c016 100644
+index bd7bce8..c667604 100644
 --- a/src/components/editors/RangeEditor.tsx
 +++ b/src/components/editors/RangeEditor.tsx
-@@ -23,11 +23,15 @@ type RangeProps = Omit<InputHTMLAttributes<HTMLInputElement>, "onChange" | "valu
+@@ -23,11 +23,16 @@ type RangeProps = Omit<InputHTMLAttributes<HTMLInputElement>, "onChange" | "valu
  const RangeEditor = memo((props: RangeProps) => {
      const { onChange, value, min, max, unit, steps, minimal, ...rest } = props;
      const [currentValue, setCurrentValue] = useState<number | "">(value);
 +    const [pending, setPending] = useState(false);
++    const [failed, setFailed] = useState(false);
 +    // bumped when a set settles, so a failed set falls back to the store value
 +    const [settled, setSettled] = useState(0);
      const showRange = min != null && max != null;
@@ -168,7 +181,7 @@ index bd7bce8..f20c016 100644
  
      const onInputChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
          setCurrentValue(e.target.value ? e.target.valueAsNumber : "");
-@@ -36,11 +40,18 @@ const RangeEditor = memo((props: RangeProps) => {
+@@ -36,15 +41,25 @@ const RangeEditor = memo((props: RangeProps) => {
      const onSubmit = useCallback(
          async (e: TouchEvent<HTMLInputElement> | MouseEvent<HTMLInputElement> | KeyboardEvent<HTMLInputElement> | FocusEvent<HTMLInputElement>) => {
              // @ts-expect-error this is actually valid...
@@ -176,9 +189,12 @@ index bd7bce8..f20c016 100644
 -                await onChange(currentValue === "" ? null : currentValue);
 +            if (!e.target.validationMessage && !pending && currentValue !== value) {
 +                setPending(true);
++                setFailed(false);
 +
 +                try {
 +                    await onChange(currentValue === "" ? null : currentValue);
++                } catch {
++                    setFailed(true);
 +                } finally {
 +                    setPending(false);
 +                    setSettled((n) => n + 1);
@@ -190,7 +206,12 @@ index bd7bce8..f20c016 100644
      );
  
      return (
-@@ -59,6 +70,7 @@ const RangeEditor = memo((props: RangeProps) => {
+-        <div className="flex flex-row flex-wrap gap-3 items-center">
++        <div className={`flex flex-row flex-wrap gap-3 items-center${failed ? " outline-2 outline-offset-2 outline-error rounded-field" : ""}`}>
+             {!minimal && steps ? <EnumEditor values={steps} onChange={onChange} value={currentValue} /> : null}
+             {showRange ? (
+                 <div className="w-full max-w-xs">
+@@ -59,6 +74,7 @@ const RangeEditor = memo((props: RangeProps) => {
                          onMouseUp={onSubmit}
                          onKeyUp={onSubmit}
                          {...rest}
@@ -198,7 +219,7 @@ index bd7bce8..f20c016 100644
                      />
                      <div className="flex justify-between px-1 mt-1 text-xs">
                          <span>{min}</span>
-@@ -78,10 +90,12 @@ const RangeEditor = memo((props: RangeProps) => {
+@@ -78,10 +94,12 @@ const RangeEditor = memo((props: RangeProps) => {
                          min={min}
                          max={max}
                          {...rest}
@@ -212,14 +233,15 @@ index bd7bce8..f20c016 100644
      );
  });
 diff --git a/src/components/editors/TextEditor.tsx b/src/components/editors/TextEditor.tsx
-index b033bbc..80c6844 100644
+index b033bbc..28cb715 100644
 --- a/src/components/editors/TextEditor.tsx
 +++ b/src/components/editors/TextEditor.tsx
-@@ -8,20 +8,41 @@ type TextProps = Omit<InputHTMLAttributes<HTMLInputElement>, "onChange"> & {
+@@ -8,20 +8,45 @@ type TextProps = Omit<InputHTMLAttributes<HTMLInputElement>, "onChange"> & {
  const TextEditor = memo((props: TextProps) => {
      const { onChange, value, ...rest } = props;
      const [currentValue, setCurrentValue] = useState<string>(value);
 +    const [pending, setPending] = useState(false);
++    const [failed, setFailed] = useState(false);
 +    // bumped when a set settles, so a failed set falls back to the store value
 +    const [settled, setSettled] = useState(0);
  
@@ -241,7 +263,7 @@ index b033bbc..80c6844 100644
 +        <>
 +            <input
 +                type="text"
-+                className="input validator"
++                className={`input validator${failed ? " outline-2 outline-offset-2 outline-error rounded-field" : ""}`}
 +                value={currentValue}
 +                onChange={(e) => setCurrentValue(e.target.value)}
 +                onBlur={async (e) => {
@@ -250,9 +272,12 @@ index b033bbc..80c6844 100644
 +                    }
 +
 +                    setPending(true);
++                    setFailed(false);
 +
 +                    try {
 +                        await onChange(currentValue);
++                    } catch {
++                        setFailed(true);
 +                    } finally {
 +                        setPending(false);
 +                        setSettled((n) => n + 1);
@@ -267,7 +292,7 @@ index b033bbc..80c6844 100644
  });
  
 diff --git a/src/components/features/Binary.tsx b/src/components/features/Binary.tsx
-index 6163f6c..5c71211 100644
+index 6163f6c..8f3a2ed 100644
 --- a/src/components/features/Binary.tsx
 +++ b/src/components/features/Binary.tsx
 @@ -1,6 +1,6 @@
@@ -278,7 +303,7 @@ index 6163f6c..5c71211 100644
  import { useTranslation } from "react-i18next";
  import { type BinaryFeature, FeatureAccessMode } from "../../types.js";
  import Button from "../Button.js";
-@@ -19,39 +19,55 @@ const Binary = memo((props: BinaryProps) => {
+@@ -19,39 +19,59 @@ const Binary = memo((props: BinaryProps) => {
          minimal,
      } = props;
      const { t } = useTranslation("zigbee");
@@ -287,13 +312,17 @@ index 6163f6c..5c71211 100644
 -        async (e: ChangeEvent<HTMLInputElement>) => {
 -            const checkedValue = e.target.checked ? valueOn : valueOff;
 +    const [pending, setPending] = useState<string | boolean>();
++    const [failed, setFailed] = useState(false);
 +    const onButtonClick = useCallback(
 +        async (value: string | boolean) => {
 +            setPending(value);
++            setFailed(false);
  
 -            await onChange(property ? { [property]: checkedValue } : checkedValue);
 +            try {
 +                await onChange(property ? { [property]: value } : value);
++            } catch {
++                setFailed(true);
 +            } finally {
 +                setPending(undefined);
 +            }
@@ -312,7 +341,8 @@ index 6163f6c..5c71211 100644
 +        const busy = pending !== undefined;
  
          return (
-             <div>
+-            <div>
++            <div className={failed ? "inline-block outline-2 outline-offset-2 outline-error rounded-field" : undefined}>
                  {showOnOffButtons && (
 -                    <Button<string | boolean> className="btn btn-link" item={valueOff} onClick={onButtonClick}>
 +                    <Button<string | boolean> className="btn btn-link" item={valueOff} onClick={onButtonClick} disabled={busy}>
@@ -344,25 +374,122 @@ index 6163f6c..5c71211 100644
          );
      }
 diff --git a/src/components/features/FeatureSubFeatures.tsx b/src/components/features/FeatureSubFeatures.tsx
-index f334284..e3d5d98 100644
+index f334284..01ce350 100644
 --- a/src/components/features/FeatureSubFeatures.tsx
 +++ b/src/components/features/FeatureSubFeatures.tsx
-@@ -70,6 +70,9 @@ export default function FeatureSubFeatures({
-                 } else {
-                     await onChange(value);
+@@ -63,12 +63,17 @@ export default function FeatureSubFeatures({
+             setState((prev) => ({ ...prev, ...value }));
+ 
+             if (!isRoot) {
+-                if (type === "composite") {
+-                    const newValue = { ...deviceState, ...state, ...value };
++                try {
++                    if (type === "composite") {
++                        const newValue = { ...deviceState, ...state, ...value };
+ 
+-                    await onChange(property ? { [property]: newValue } : newValue);
+-                } else {
+-                    await onChange(value);
++                        await onChange(property ? { [property]: newValue } : newValue);
++                    } else {
++                        await onChange(value);
++                    }
++                } finally {
++                    // settled: drop the optimistic value so a failed set falls back to the store state
++                    setState({});
                  }
-+
-+                // settled: drop the optimistic value so a failed set falls back to the store state
-+                setState({});
              }
          },
-         [deviceState, state, type, property, isRoot, onChange],
+diff --git a/src/components/home-page/CustomFrontendUpdate.tsx b/src/components/home-page/CustomFrontendUpdate.tsx
+new file mode 100644
+index 0000000..b64fc94
+--- /dev/null
++++ b/src/components/home-page/CustomFrontendUpdate.tsx
+@@ -0,0 +1,58 @@
++import { useEffect, useRef } from "react";
++import { useAppStore } from "../../store.js";
++import { sendMessage } from "../../websocket/WebSocketManager.js";
++
++type CustomFrontendState = {
++    installed?: string;
++    latest?: string;
++    status?: "idle" | "updating" | "error";
++    error?: string;
++};
++
++/** Published (retained) on `custom_frontend` by the custom-frontend Z2M extension, only on the first instance. */
++export default function CustomFrontendUpdate() {
++    const state = useAppStore((s) => s.deviceStates[0]?.custom_frontend) as CustomFrontendState | undefined;
++    const loaded = useRef<string>(undefined);
++
++    useEffect(() => {
++        if (!state?.installed) {
++            return;
++        }
++
++        loaded.current ??= state.installed;
++
++        // the extension swapped the files: load them
++        if (state.installed !== loaded.current) {
++            window.location.reload();
++        }
++    }, [state?.installed]);
++
++    if (!state?.installed) {
++        return null;
++    }
++
++    const updating = state.status === "updating";
++    const upToDate = state.latest === state.installed;
++
++    return (
++        <div className="alert alert-soft mb-2 flex flex-row flex-wrap items-center gap-2">
++            <span>
++                Custom frontend: {state.installed}
++                {state.latest && !upToDate && <span className="text-warning"> (available: {state.latest})</span>}
++            </span>
++            {state.status === "error" && <span className="text-error">Update failed: {state.error}</span>}
++            <button
++                type="button"
++                className="btn btn-sm btn-primary ms-auto"
++                disabled={updating}
++                onClick={() =>
++                    // @ts-expect-error custom topic handled by the custom-frontend extension
++                    sendMessage(0, "custom_frontend/update", {})
++                }
++            >
++                {updating && <span className="loading loading-spinner loading-xs" />}
++                {upToDate ? "Reinstall" : "Update"}
++            </button>
++        </div>
++    );
++}
+diff --git a/src/pages/HomePage.tsx b/src/pages/HomePage.tsx
+index 3297ed0..189b5d0 100644
+--- a/src/pages/HomePage.tsx
++++ b/src/pages/HomePage.tsx
+@@ -7,6 +7,7 @@ import store2 from "store2";
+ import DeviceTile from "../components/device/DeviceTile.js";
+ import GroupScenesTile from "../components/group/GroupScenesTile.js";
+ import Activity from "../components/home-page/Activity.js";
++import CustomFrontendUpdate from "../components/home-page/CustomFrontendUpdate.js";
+ import DevicePeek from "../components/home-page/DevicePeek.js";
+ import Hero from "../components/home-page/Hero.js";
+ import { QuickFilter } from "../components/home-page/index.js";
+@@ -274,6 +275,7 @@ export default function HomePage(): JSX.Element {
+             </NavBarContent>
+ 
+             <div className="flex flex-col mb-5">
++                <CustomFrontendUpdate />
+                 {showOverview && <Hero {...data.counters} setQuickFilter={setQuickFilter} quickFilter={quickFilter} />}
+ 
+                 {showActivity && <Activity devices={devices} maxRows={maxActivityRows} />}
 diff --git a/test/EnumEditor.test.tsx b/test/EnumEditor.test.tsx
 new file mode 100644
-index 0000000..7c8a833
+index 0000000..b58a9d2
 --- /dev/null
 +++ b/test/EnumEditor.test.tsx
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,32 @@
 +import { act, fireEvent, render, screen } from "@testing-library/react";
 +import { describe, expect, it, vi } from "vitest";
 +import EnumEditor from "../src/components/editors/EnumEditor.js";
@@ -370,9 +497,9 @@ index 0000000..7c8a833
 +vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: () => "" }) }));
 +
 +describe("EnumEditor", () => {
-+    it("locks buttons with a spinner while pending, then shows the store value again", async () => {
-+        let settle!: () => void;
-+        const onChange = vi.fn(() => new Promise<void>((resolve) => (settle = resolve)));
++    it("locks buttons with a spinner while pending, then shows the store value again with a red outline on failure", async () => {
++        let fail!: (error: Error) => void;
++        const onChange = vi.fn(() => new Promise<void>((_resolve, reject) => (fail = reject)));
 +        const { container } = render(<EnumEditor values={["auto", "heat", "off"]} value="auto" onChange={onChange} />);
 +        const buttons = screen.getAllByRole("button");
 +
@@ -383,29 +510,32 @@ index 0000000..7c8a833
 +        expect(buttons[1].querySelector(".loading-spinner")).not.toBeNull();
 +        expect(buttons[1].className).toContain("btn-active");
 +
++        expect(container.querySelector(".outline-error")).toBeNull();
++
 +        // failed set: store value never changed
-+        await act(async () => settle());
++        await act(async () => fail(new Error("Set failed")));
 +
 +        expect(buttons.some((b) => (b as HTMLButtonElement).disabled)).toBe(false);
 +        expect(container.querySelector(".loading-spinner")).toBeNull();
 +        expect(buttons[0].className).toContain("btn-active");
 +        expect(buttons[1].className).not.toContain("btn-active");
++        expect(container.querySelector(".outline-error")).not.toBeNull();
 +    });
 +});
 diff --git a/test/RangeEditor.test.tsx b/test/RangeEditor.test.tsx
 new file mode 100644
-index 0000000..7bee2c8
+index 0000000..26504e6
 --- /dev/null
 +++ b/test/RangeEditor.test.tsx
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,27 @@
 +import { act, fireEvent, render, screen } from "@testing-library/react";
 +import { describe, expect, it, vi } from "vitest";
 +import RangeEditor from "../src/components/editors/RangeEditor.js";
 +
 +describe("RangeEditor", () => {
 +    it("locks while pending and falls back to the store value when the set fails", async () => {
-+        let settle!: () => void;
-+        const onChange = vi.fn(() => new Promise<void>((resolve) => (settle = resolve)));
++        let fail!: (error: Error) => void;
++        const onChange = vi.fn(() => new Promise<void>((_resolve, reject) => (fail = reject)));
 +        const { container } = render(<RangeEditor value={19} min={5} max={35} unit="°C" onChange={onChange} />);
 +        const input = screen.getByRole("spinbutton") as HTMLInputElement;
 +
@@ -417,10 +547,11 @@ index 0000000..7bee2c8
 +        expect(container.querySelector(".loading-spinner")).not.toBeNull();
 +
 +        // failed set: store value stays 19
-+        await act(async () => settle());
++        await act(async () => fail(new Error("Set failed")));
 +
 +        expect(input.disabled).toBe(false);
 +        expect(input.value).toBe("19");
 +        expect(container.querySelector(".loading-spinner")).toBeNull();
++        expect(container.querySelector(".outline-error")).not.toBeNull();
 +    });
 +});

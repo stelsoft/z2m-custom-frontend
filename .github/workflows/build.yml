@@ -1,8 +1,9 @@
 name: build
 
 on:
+    # hourly, so a new stable Zigbee2MQTT release gets a matching build quickly; unchanged builds stop early
     schedule:
-        - cron: "17 4 * * *"
+        - cron: "17 * * * *"
     workflow_dispatch:
     push:
         branches: [main]
@@ -18,16 +19,13 @@ jobs:
             - uses: actions/setup-node@v7
               with:
                   node-version: 24
-            - run: ./build.sh
-            # BUILD names the windfront tag and a hash of the patch and dist-files, so dist is only replaced when one of them changed
+            - name: Build
+              run: CURRENT_BUILD="$(git fetch -q origin dist && git show origin/dist:BUILD || true)" ./build.sh
             - name: Publish to the dist branch
+              if: hashFiles('out/BUILD') != ''
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  if git fetch -q origin dist && [ "$(git show origin/dist:BUILD)" = "$(cat out/BUILD)" ]; then
-                      echo "dist is current: $(cat out/BUILD)"
-                      exit 0
-                  fi
                   cd out
                   git init -q -b dist
                   git add -A
