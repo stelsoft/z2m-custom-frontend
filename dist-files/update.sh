@@ -16,5 +16,8 @@ cp "$dir/custom-frontend.mjs" "$data/external_extensions/"
 echo "Custom frontend: $(cat "$dir/BUILD")"
 
 if command -v ha >/dev/null 2>&1; then
-    ha apps restart "${Z2M_SLUG:-45df7312_zigbee2mqtt}"
+    # installed Z2M app (stable or edge), unless Z2M_SLUG is set
+    slug="${Z2M_SLUG:-$(ha apps | grep -o 'slug: [^ ]*zigbee2mqtt[^ ]*' | head -1 | cut -d' ' -f2)}"
+    echo "Restarting $slug"
+    ha apps restart "$slug"
 fi
